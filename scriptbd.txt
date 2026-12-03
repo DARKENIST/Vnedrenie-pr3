@@ -1,0 +1,511 @@
+USE master;
+GO
+
+IF DB_ID(N'ProdLogisticsDB') IS NOT NULL
+BEGIN
+    ALTER DATABASE ProdLogisticsDB SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+    DROP DATABASE ProdLogisticsDB;
+END
+GO
+
+CREATE DATABASE ProdLogisticsDB;
+GO
+USE ProdLogisticsDB;
+GO
+
+CREATE TABLE dbo.Role (
+    RoleId      INT IDENTITY(1,1) PRIMARY KEY,
+    RoleName    NVARCHAR(50)  NOT NULL UNIQUE,
+    Description NVARCHAR(255) NULL
+);
+
+CREATE TABLE dbo.[User] (
+    UserId       INT IDENTITY(1,1) PRIMARY KEY,
+    Login        NVARCHAR(50)  NOT NULL UNIQUE,
+    PasswordHash NVARCHAR(255) NOT NULL,
+    FullName     NVARCHAR(150) NOT NULL,
+    IsActive     BIT NOT NULL DEFAULT(1),
+    CreatedAt    DATETIME2 NOT NULL DEFAULT(SYSDATETIME())
+);
+
+CREATE TABLE dbo.UserRole (
+    UserId INT NOT NULL,
+    RoleId INT NOT NULL,
+    CONSTRAINT PK_UserRole PRIMARY KEY (UserId, RoleId),
+    CONSTRAINT FK_UserRole_User FOREIGN KEY (UserId) REFERENCES dbo.[User](UserId) ON DELETE CASCADE,
+    CONSTRAINT FK_UserRole_Role FOREIGN KEY (RoleId) REFERENCES dbo.Role(RoleId) ON DELETE CASCADE
+);
+GO
+
+CREATE TABLE dbo.Product (
+    ProductId    INT IDENTITY(1,1) PRIMARY KEY,
+    Article      NVARCHAR(50)  NOT NULL UNIQUE,
+    Name         NVARCHAR(200) NOT NULL,
+    Category     NVARCHAR(100) NULL,
+    Description  NVARCHAR(1000) NULL,
+    Unit         NVARCHAR(20)  NOT NULL,
+    IsActive     BIT NOT NULL DEFAULT(1)
+);
+
+CREATE TABLE dbo.Material (
+    MaterialId    INT IDENTITY(1,1) PRIMARY KEY,
+    Code          NVARCHAR(50)  NOT NULL UNIQUE,
+    Name          NVARCHAR(200) NOT NULL,
+    MaterialType  NVARCHAR(20)  NOT NULL,
+    Unit          NVARCHAR(20)  NOT NULL,
+    MinStock      DECIMAL(18,3) NOT NULL DEFAULT(0),
+    MarketPrice   DECIMAL(18,2) NOT NULL DEFAULT(0),
+    CONSTRAINT CK_Material_Type     CHECK (MaterialType IN (N'Сырьё', N'Комплектующее')),
+    CONSTRAINT CK_Material_Price    CHECK (MarketPrice >= 0),
+    CONSTRAINT CK_Material_MinStock CHECK (MinStock >= 0)
+);
+
+CREATE TABLE dbo.BillOfMaterials (
+    BomId       INT IDENTITY(1,1) PRIMARY KEY,
+    ProductId   INT NOT NULL,
+    MaterialId  INT NOT NULL,
+    Quantity    DECIMAL(18,3) NOT NULL,
+    CONSTRAINT FK_BOM_Product  FOREIGN KEY (ProductId)  REFERENCES dbo.Product(ProductId),
+    CONSTRAINT FK_BOM_Material FOREIGN KEY (MaterialId) REFERENCES dbo.Material(MaterialId),
+    CONSTRAINT UQ_BOM UNIQUE (ProductId, MaterialId),
+    CONSTRAINT CK_BOM_Qty CHECK (Quantity > 0)
+);
+
+CREATE TABLE dbo.TechRoute (
+    RouteId     INT IDENTITY(1,1) PRIMARY KEY,
+    ProductId   INT NOT NULL,
+    RouteName   NVARCHAR(150) NOT NULL,
+    Version     NVARCHAR(20)  NOT NULL DEFAULT(N'1.0'),
+    IsActive    BIT NOT NULL DEFAULT(1),
+    CONSTRAINT FK_Route_Product FOREIGN KEY (ProductId) REFERENCES dbo.Product(ProductId),
+    CONSTRAINT UQ_Route UNIQUE (ProductId, RouteName, Version)
+);
+
+CREATE TABLE dbo.TechOperation (
+    OperationId   INT IDENTITY(1,1) PRIMARY KEY,
+    RouteId       INT NOT NULL,
+    SeqNo         INT NOT NULL,
+    OperationName NVARCHAR(150) NOT NULL,
+    StageType     NVARCHAR(30)  NOT NULL,
+    StandardHours DECIMAL(10,2) NOT NULL DEFAULT(0),
+    CONSTRAINT FK_Op_Route FOREIGN KEY (RouteId) REFERENCES dbo.TechRoute(RouteId) ON DELETE CASCADE,
+    CONSTRAINT UQ_Op_Seq   UNIQUE (RouteId, SeqNo),
+    CONSTRAINT CK_Op_Stage CHECK (StageType IN (N'Заготовка', N'Сборка', N'Тестирование', N'Упаковка')),
+    CONSTRAINT CK_Op_Hours CHECK (StandardHours >= 0)
+);
+GO
+
+CREATE TABLE dbo.Supplier (
+    SupplierId        INT IDENTITY(1,1) PRIMARY KEY,
+    INN               NVARCHAR(12)  NOT NULL UNIQUE,
+    Name              NVARCHAR(200) NOT NULL,
+    ContactInfo       NVARCHAR(500) NULL,
+    ReliabilityRating DECIMAL(3,2)  NOT NULL DEFAULT(0),
+    PaymentTerms      NVARCHAR(200) NULL,
+    CONSTRAINT CK_Supplier_Rating CHECK (ReliabilityRating BETWEEN 0 AND 5)
+);
+
+CREATE TABLE dbo.Warehouse (
+    WarehouseId   INT IDENTITY(1,1) PRIMARY KEY,
+    Code          NVARCHAR(20)  NOT NULL UNIQUE,
+    Name          NVARCHAR(150) NOT NULL,
+    WarehouseType NVARCHAR(30)  NOT NULL,
+    CONSTRAINT CK_Wh_Type CHECK (WarehouseType IN (N'Основной', N'Временный', N'Бракованный'))
+);
+
+CREATE TABLE dbo.StockBalance (
+    StockId     INT IDENTITY(1,1) PRIMARY KEY,
+    WarehouseId INT NOT NULL,
+    MaterialId  INT NOT NULL,
+    Quantity    DECIMAL(18,3) NOT NULL DEFAULT(0),
+    CONSTRAINT FK_Stock_Wh  FOREIGN KEY (WarehouseId) REFERENCES dbo.Warehouse(WarehouseId),
+    CONSTRAINT FK_Stock_Mat FOREIGN KEY (MaterialId)  REFERENCES dbo.Material(MaterialId),
+    CONSTRAINT UQ_Stock UNIQUE (WarehouseId, MaterialId),
+    CONSTRAINT CK_Stock_Qty CHECK (Quantity >= 0)
+);
+
+CREATE TABLE dbo.PurchaseOrder (
+    PurchaseOrderId INT IDENTITY(1,1) PRIMARY KEY,
+    OrderNumber     NVARCHAR(50) NOT NULL UNIQUE,
+    SupplierId      INT NOT NULL,
+    OrderDate       DATE NOT NULL DEFAULT(CAST(SYSDATETIME() AS DATE)),
+    ExpectedDate    DATE NULL,
+    Status          NVARCHAR(30) NOT NULL DEFAULT(N'Создан'),
+    CONSTRAINT FK_PO_Supplier FOREIGN KEY (SupplierId) REFERENCES dbo.Supplier(SupplierId),
+    CONSTRAINT CK_PO_Status CHECK (Status IN (N'Создан', N'Подтверждён', N'Частично принят', N'Принят', N'Отменён'))
+);
+
+CREATE TABLE dbo.PurchaseOrderLine (
+    LineId          INT IDENTITY(1,1) PRIMARY KEY,
+    PurchaseOrderId INT NOT NULL,
+    MaterialId      INT NOT NULL,
+    Quantity        DECIMAL(18,3) NOT NULL,
+    Price           DECIMAL(18,2) NOT NULL,
+    CONSTRAINT FK_POL_PO  FOREIGN KEY (PurchaseOrderId) REFERENCES dbo.PurchaseOrder(PurchaseOrderId) ON DELETE CASCADE,
+    CONSTRAINT FK_POL_Mat FOREIGN KEY (MaterialId)      REFERENCES dbo.Material(MaterialId),
+    CONSTRAINT CK_POL_Qty   CHECK (Quantity > 0),
+    CONSTRAINT CK_POL_Price CHECK (Price >= 0)
+);
+
+CREATE TABLE dbo.PurchaseReceipt (
+    ReceiptId       INT IDENTITY(1,1) PRIMARY KEY,
+    PurchaseOrderId INT NOT NULL,
+    ReceiptDate     DATETIME2 NOT NULL DEFAULT(SYSDATETIME()),
+    WarehouseId     INT NOT NULL,
+    CONSTRAINT FK_PR_PO FOREIGN KEY (PurchaseOrderId) REFERENCES dbo.PurchaseOrder(PurchaseOrderId),
+    CONSTRAINT FK_PR_Wh FOREIGN KEY (WarehouseId)     REFERENCES dbo.Warehouse(WarehouseId)
+);
+
+CREATE TABLE dbo.PurchaseReceiptLine (
+    ReceiptLineId  INT IDENTITY(1,1) PRIMARY KEY,
+    ReceiptId      INT NOT NULL,
+    MaterialId     INT NOT NULL,
+    QuantityGood   DECIMAL(18,3) NOT NULL DEFAULT(0),
+    QuantityDefect DECIMAL(18,3) NOT NULL DEFAULT(0),
+    CONSTRAINT FK_PRL_Receipt FOREIGN KEY (ReceiptId)  REFERENCES dbo.PurchaseReceipt(ReceiptId) ON DELETE CASCADE,
+    CONSTRAINT FK_PRL_Mat     FOREIGN KEY (MaterialId) REFERENCES dbo.Material(MaterialId),
+    CONSTRAINT CK_PRL_Qty   CHECK (QuantityGood >= 0 AND QuantityDefect >= 0),
+    CONSTRAINT CK_PRL_Total CHECK (QuantityGood + QuantityDefect > 0)
+);
+GO
+
+CREATE TABLE dbo.Employee (
+    EmployeeId     INT IDENTITY(1,1) PRIMARY KEY,
+    TabNumber      NVARCHAR(20)  NOT NULL UNIQUE,
+    FullName       NVARCHAR(200) NOT NULL,
+    Position       NVARCHAR(150) NOT NULL,
+    Department     NVARCHAR(150) NULL,
+    Qualifications NVARCHAR(500) NULL,
+    RateType       NVARCHAR(20)  NOT NULL,
+    RateAmount     DECIMAL(18,2) NOT NULL DEFAULT(0),
+    Status         NVARCHAR(20)  NOT NULL DEFAULT(N'Работает'),
+    CONSTRAINT CK_Emp_RateType CHECK (RateType IN (N'Почасовая', N'Оклад')),
+    CONSTRAINT CK_Emp_Status   CHECK (Status   IN (N'Работает', N'Уволен')),
+    CONSTRAINT CK_Emp_Rate     CHECK (RateAmount >= 0)
+);
+
+CREATE TABLE dbo.Equipment (
+    EquipmentId         INT IDENTITY(1,1) PRIMARY KEY,
+    InventoryNo         NVARCHAR(50)  NOT NULL UNIQUE,
+    Model               NVARCHAR(150) NOT NULL,
+    EquipmentType       NVARCHAR(100) NOT NULL,
+    CommissionDate      DATE NOT NULL,
+    Status              NVARCHAR(30) NOT NULL DEFAULT(N'В работе'),
+    MaintenanceSchedule NVARCHAR(500) NULL,
+    CONSTRAINT CK_Eq_Status CHECK (Status IN (N'В работе', N'В ремонте', N'На ТО', N'Списано'))
+);
+GO
+
+CREATE TABLE dbo.ProductionOrder (
+    ProductionOrderId INT IDENTITY(1,1) PRIMARY KEY,
+    OrderNumber       NVARCHAR(50)  NOT NULL UNIQUE,
+    CustomerName      NVARCHAR(200) NOT NULL,
+    ProductId         INT NOT NULL,
+    Quantity          INT NOT NULL,
+    Priority          INT NOT NULL DEFAULT(3),
+    Deadline          DATE NOT NULL,
+    Status            NVARCHAR(30) NOT NULL DEFAULT(N'Запланирован'),
+    CreatedAt         DATETIME2 NOT NULL DEFAULT(SYSDATETIME()),
+    CONSTRAINT FK_ProdOrder_Product FOREIGN KEY (ProductId) REFERENCES dbo.Product(ProductId),
+    CONSTRAINT CK_ProdOrder_Qty    CHECK (Quantity > 0),
+    CONSTRAINT CK_ProdOrder_Prio   CHECK (Priority BETWEEN 1 AND 5),
+    CONSTRAINT CK_ProdOrder_Status CHECK (Status IN (
+        N'Запланирован', N'В работе', N'На контроле качества',
+        N'Готов к отгрузке', N'Отгружен',
+        N'Приостановлен', N'Отменён', N'Возврат на доработку'))
+);
+
+CREATE TABLE dbo.ProductionStage (
+    StageId           INT IDENTITY(1,1) PRIMARY KEY,
+    ProductionOrderId INT NOT NULL,
+    OperationId       INT NOT NULL,
+    Status            NVARCHAR(30) NOT NULL DEFAULT(N'Ожидает'),
+    StartDate         DATETIME2 NULL,
+    EndDate           DATETIME2 NULL,
+    CONSTRAINT FK_Stage_ProdOrder FOREIGN KEY (ProductionOrderId) REFERENCES dbo.ProductionOrder(ProductionOrderId) ON DELETE CASCADE,
+    CONSTRAINT FK_Stage_Operation FOREIGN KEY (OperationId)       REFERENCES dbo.TechOperation(OperationId),
+    CONSTRAINT CK_Stage_Status CHECK (Status IN (N'Ожидает', N'Выполняется', N'Завершён', N'Брак', N'Переработка')),
+    CONSTRAINT CK_Stage_Dates  CHECK (EndDate IS NULL OR StartDate IS NULL OR EndDate >= StartDate)
+);
+
+CREATE TABLE dbo.StageAssignment (
+    AssignmentId INT IDENTITY(1,1) PRIMARY KEY,
+    StageId      INT NOT NULL,
+    EmployeeId   INT NULL,
+    EquipmentId  INT NULL,
+    CONSTRAINT FK_Assign_Stage FOREIGN KEY (StageId)     REFERENCES dbo.ProductionStage(StageId) ON DELETE CASCADE,
+    CONSTRAINT FK_Assign_Emp   FOREIGN KEY (EmployeeId)  REFERENCES dbo.Employee(EmployeeId),
+    CONSTRAINT FK_Assign_Eq    FOREIGN KEY (EquipmentId) REFERENCES dbo.Equipment(EquipmentId),
+    CONSTRAINT CK_Assign_Who CHECK (EmployeeId IS NOT NULL OR EquipmentId IS NOT NULL)
+);
+
+CREATE TABLE dbo.QualityDefect (
+    DefectId       INT IDENTITY(1,1) PRIMARY KEY,
+    StageId        INT NOT NULL,
+    DefectDate     DATETIME2 NOT NULL DEFAULT(SYSDATETIME()),
+    Description    NVARCHAR(1000) NOT NULL,
+    QuantityDefect INT NOT NULL DEFAULT(1),
+    IsRework       BIT NOT NULL DEFAULT(0),
+    CONSTRAINT FK_Defect_Stage FOREIGN KEY (StageId) REFERENCES dbo.ProductionStage(StageId) ON DELETE CASCADE,
+    CONSTRAINT CK_Defect_Qty CHECK (QuantityDefect > 0)
+);
+
+CREATE TABLE dbo.WorkLog (
+    WorkLogId  INT IDENTITY(1,1) PRIMARY KEY,
+    StageId    INT NOT NULL,
+    EmployeeId INT NOT NULL,
+    WorkDate   DATE NOT NULL DEFAULT(CAST(SYSDATETIME() AS DATE)),
+    Hours      DECIMAL(10,2) NOT NULL,
+    CONSTRAINT FK_WorkLog_Stage FOREIGN KEY (StageId)    REFERENCES dbo.ProductionStage(StageId) ON DELETE CASCADE,
+    CONSTRAINT FK_WorkLog_Emp   FOREIGN KEY (EmployeeId) REFERENCES dbo.Employee(EmployeeId),
+    CONSTRAINT CK_WorkLog_Hours CHECK (Hours > 0)
+);
+
+CREATE TABLE dbo.EquipmentUsageLog (
+    UsageId     INT IDENTITY(1,1) PRIMARY KEY,
+    StageId     INT NOT NULL,
+    EquipmentId INT NOT NULL,
+    UsageDate   DATE NOT NULL DEFAULT(CAST(SYSDATETIME() AS DATE)),
+    Hours       DECIMAL(10,2) NOT NULL,
+    CONSTRAINT FK_EqUse_Stage FOREIGN KEY (StageId)     REFERENCES dbo.ProductionStage(StageId) ON DELETE CASCADE,
+    CONSTRAINT FK_EqUse_Eq    FOREIGN KEY (EquipmentId) REFERENCES dbo.Equipment(EquipmentId),
+    CONSTRAINT CK_EqUse_Hours CHECK (Hours > 0)
+);
+GO
+
+CREATE INDEX IX_BOM_Product      ON dbo.BillOfMaterials(ProductId);
+CREATE INDEX IX_BOM_Material     ON dbo.BillOfMaterials(MaterialId);
+CREATE INDEX IX_Route_Product    ON dbo.TechRoute(ProductId);
+CREATE INDEX IX_Op_Route         ON dbo.TechOperation(RouteId);
+CREATE INDEX IX_POL_PO           ON dbo.PurchaseOrderLine(PurchaseOrderId);
+CREATE INDEX IX_PR_PO            ON dbo.PurchaseReceipt(PurchaseOrderId);
+CREATE INDEX IX_PRL_Receipt      ON dbo.PurchaseReceiptLine(ReceiptId);
+CREATE INDEX IX_Stock_Mat        ON dbo.StockBalance(MaterialId);
+CREATE INDEX IX_ProdOrder_Status ON dbo.ProductionOrder(Status);
+CREATE INDEX IX_Stage_ProdOrder  ON dbo.ProductionStage(ProductionOrderId);
+CREATE INDEX IX_Stage_Operation  ON dbo.ProductionStage(OperationId);
+CREATE INDEX IX_Assign_Stage     ON dbo.StageAssignment(StageId);
+CREATE INDEX IX_Defect_Stage     ON dbo.QualityDefect(StageId);
+CREATE INDEX IX_WorkLog_Stage    ON dbo.WorkLog(StageId);
+CREATE INDEX IX_EqUse_Stage      ON dbo.EquipmentUsageLog(StageId);
+GO
+
+CREATE VIEW dbo.vw_StockAlert AS
+SELECT w.Code AS WarehouseCode, w.Name AS WarehouseName,
+       m.Code AS MaterialCode, m.Name AS MaterialName,
+       s.Quantity, m.MinStock,
+       CASE WHEN s.Quantity < m.MinStock THEN N'Ниже минимума' ELSE N'OK' END AS AlertStatus
+FROM dbo.StockBalance s
+JOIN dbo.Warehouse w ON w.WarehouseId = s.WarehouseId
+JOIN dbo.Material m  ON m.MaterialId  = s.MaterialId;
+GO
+
+CREATE VIEW dbo.vw_ProductionOrderStatus AS
+SELECT po.ProductionOrderId, po.OrderNumber, po.CustomerName,
+       p.Article, p.Name AS ProductName, po.Quantity, po.Status,
+       po.Deadline, po.Priority,
+       COUNT(ps.StageId) AS TotalStages,
+       SUM(CASE WHEN ps.Status = N'Завершён' THEN 1 ELSE 0 END) AS CompletedStages
+FROM dbo.ProductionOrder po
+JOIN dbo.Product p ON p.ProductId = po.ProductId
+LEFT JOIN dbo.ProductionStage ps ON ps.ProductionOrderId = po.ProductionOrderId
+GROUP BY po.ProductionOrderId, po.OrderNumber, po.CustomerName,
+         p.Article, p.Name, po.Quantity, po.Status, po.Deadline, po.Priority;
+GO
+
+CREATE VIEW dbo.vw_QualityReport AS
+SELECT po.OrderNumber, p.Name AS ProductName,
+       ps.StageId, op.OperationName,
+       qd.DefectDate, qd.Description, qd.QuantityDefect, qd.IsRework
+FROM dbo.QualityDefect qd
+JOIN dbo.ProductionStage ps ON ps.StageId = qd.StageId
+JOIN dbo.ProductionOrder po ON po.ProductionOrderId = ps.ProductionOrderId
+JOIN dbo.Product p          ON p.ProductId = po.ProductId
+JOIN dbo.TechOperation op   ON op.OperationId = ps.OperationId;
+GO
+
+CREATE PROCEDURE dbo.sp_ReceivePurchaseOrder
+    @PurchaseOrderId INT,
+    @WarehouseId     INT,
+    @MaterialId      INT,
+    @QtyGood         DECIMAL(18,3),
+    @QtyDefect       DECIMAL(18,3)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    BEGIN TRY
+        BEGIN TRAN;
+
+        IF NOT EXISTS (SELECT 1 FROM dbo.PurchaseOrder WHERE PurchaseOrderId = @PurchaseOrderId)
+            THROW 50001, N'Заказ поставщику не найден', 1;
+
+        INSERT INTO dbo.PurchaseReceipt(PurchaseOrderId, WarehouseId)
+        VALUES (@PurchaseOrderId, @WarehouseId);
+
+        DECLARE @ReceiptId INT = SCOPE_IDENTITY();
+
+        INSERT INTO dbo.PurchaseReceiptLine(ReceiptId, MaterialId, QuantityGood, QuantityDefect)
+        VALUES (@ReceiptId, @MaterialId, @QtyGood, @QtyDefect);
+
+        IF @QtyGood > 0
+        BEGIN
+            IF EXISTS (SELECT 1 FROM dbo.StockBalance WHERE WarehouseId=@WarehouseId AND MaterialId=@MaterialId)
+                UPDATE dbo.StockBalance
+                   SET Quantity = Quantity + @QtyGood
+                 WHERE WarehouseId=@WarehouseId AND MaterialId=@MaterialId;
+            ELSE
+                INSERT INTO dbo.StockBalance(WarehouseId, MaterialId, Quantity)
+                VALUES (@WarehouseId, @MaterialId, @QtyGood);
+        END
+
+        IF @QtyDefect > 0
+        BEGIN
+            DECLARE @DefectWh INT =
+                (SELECT TOP 1 WarehouseId FROM dbo.Warehouse WHERE WarehouseType = N'Бракованный');
+
+            IF @DefectWh IS NULL
+                THROW 50002, N'Склад для брака не найден', 1;
+
+            IF EXISTS (SELECT 1 FROM dbo.StockBalance WHERE WarehouseId=@DefectWh AND MaterialId=@MaterialId)
+                UPDATE dbo.StockBalance
+                   SET Quantity = Quantity + @QtyDefect
+                 WHERE WarehouseId=@DefectWh AND MaterialId=@MaterialId;
+            ELSE
+                INSERT INTO dbo.StockBalance(WarehouseId, MaterialId, Quantity)
+                VALUES (@DefectWh, @MaterialId, @QtyDefect);
+        END
+
+        UPDATE dbo.PurchaseOrder SET Status = N'Принят' WHERE PurchaseOrderId = @PurchaseOrderId;
+
+        COMMIT;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK;
+        THROW;
+    END CATCH
+END;
+GO
+
+CREATE PROCEDURE dbo.sp_ChangeProductionOrderStatus
+    @ProductionOrderId INT,
+    @NewStatus NVARCHAR(30)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @OldStatus NVARCHAR(30) =
+        (SELECT Status FROM dbo.ProductionOrder WHERE ProductionOrderId = @ProductionOrderId);
+
+    IF @OldStatus IS NULL
+        THROW 50010, N'Заказ не найден', 1;
+
+    IF NOT (
+        (@OldStatus = N'Запланирован'         AND @NewStatus IN (N'В работе', N'Приостановлен', N'Отменён'))
+     OR (@OldStatus = N'В работе'             AND @NewStatus IN (N'На контроле качества', N'Приостановлен', N'Отменён'))
+     OR (@OldStatus = N'На контроле качества'  AND @NewStatus IN (N'Готов к отгрузке', N'Возврат на доработку'))
+     OR (@OldStatus = N'Возврат на доработку'  AND @NewStatus IN (N'В работе', N'Отменён'))
+     OR (@OldStatus = N'Приостановлен'         AND @NewStatus IN (N'В работе', N'Отменён'))
+     OR (@OldStatus = N'Готов к отгрузке'      AND @NewStatus = N'Отгружен')
+    )
+        THROW 50011, N'Недопустимый переход статуса', 1;
+
+    UPDATE dbo.ProductionOrder SET Status = @NewStatus WHERE ProductionOrderId = @ProductionOrderId;
+END;
+GO
+
+INSERT INTO dbo.Role(RoleName, Description) VALUES
+(N'Администратор', N'Полный доступ'),
+(N'Планировщик',   N'Производственные заказы и маршруты'),
+(N'Кладовщик',     N'Закупки, приёмка, остатки'),
+(N'Менеджер',      N'Просмотр и отчёты');
+
+INSERT INTO dbo.[User](Login, PasswordHash, FullName, IsActive) VALUES
+(N'admin', N'8C6976E5B5410415BDE908BD4DEE15DFB167A9C873FC4BB8A81F6F2AB448A918',
+ N'Администратор системы', 1);
+
+INSERT INTO dbo.UserRole(UserId, RoleId)
+SELECT u.UserId, r.RoleId
+FROM dbo.[User] u CROSS JOIN dbo.Role r
+WHERE u.Login = N'admin' AND r.RoleName = N'Администратор';
+
+INSERT INTO dbo.Warehouse(Code, Name, WarehouseType) VALUES
+(N'WH-OSN', N'Основной склад',  N'Основной'),
+(N'WH-VRM', N'Временный склад', N'Временный'),
+(N'WH-BRK', N'Склад брака',     N'Бракованный');
+
+INSERT INTO dbo.Material(Code, Name, MaterialType, Unit, MinStock, MarketPrice) VALUES
+(N'M-001', N'Стальной лист 2мм',  N'Сырьё',         N'кг', 500, 120.00),
+(N'M-002', N'Подшипник 6204',     N'Комплектующее', N'шт', 100, 350.00),
+(N'M-003', N'Краска порошковая',  N'Сырьё',         N'кг', 50,  900.00);
+
+INSERT INTO dbo.Product(Article, Name, Category, Description, Unit, IsActive) VALUES
+(N'P-100', N'Редуктор промышленный', N'Оборудование', N'Серийный редуктор', N'шт', 1),
+(N'P-200', N'Насос центробежный',    N'Оборудование', N'Насос для воды',    N'шт', 1);
+
+INSERT INTO dbo.BillOfMaterials(ProductId, MaterialId, Quantity) VALUES
+(1, 1, 10), (1, 2, 4), (1, 3, 0.5),
+(2, 1, 6),  (2, 2, 3);
+
+INSERT INTO dbo.TechRoute(ProductId, RouteName, Version) VALUES
+(1, N'Основной маршрут', N'1.0');
+
+INSERT INTO dbo.TechOperation(RouteId, SeqNo, OperationName, StageType, StandardHours) VALUES
+(1, 1, N'Резка металла',    N'Заготовка',    1.5),
+(1, 2, N'Сборка редуктора', N'Сборка',       3.0),
+(1, 3, N'Испытания',        N'Тестирование', 1.0),
+(1, 4, N'Упаковка',         N'Упаковка',     0.5);
+
+INSERT INTO dbo.Supplier(INN, Name, ContactInfo, ReliabilityRating, PaymentTerms) VALUES
+(N'7701234567', N'ООО «МеталлСнаб»',  N'tel: +7-495-000-00-01', 4.50, N'Отсрочка 30 дней'),
+(N'7702345678', N'ООО «Подшипник+»', N'tel: +7-495-000-00-02', 3.80, N'Предоплата 50%'),
+(N'7703456789', N'ООО «ХимПром»',    N'tel: +7-495-000-00-03', 4.20, N'По факту');
+
+INSERT INTO dbo.Employee(TabNumber, FullName, Position, Department, Qualifications, RateType, RateAmount, Status) VALUES
+(N'Т-001', N'Иванов Иван Иванович',     N'Токарь',  N'Цех №1', N'Токарь 4 разряд',  N'Почасовая', 500.00,    N'Работает'),
+(N'Т-002', N'Петров Пётр Петрович',     N'Сборщик', N'Цех №1', N'Сборщик 3 разряд', N'Почасовая', 450.00,    N'Работает'),
+(N'Т-003', N'Сидоров Сергей Сергеевич', N'Мастер',  N'Цех №1', N'Мастер участка',   N'Оклад',     65000.00,  N'Работает');
+
+INSERT INTO dbo.Equipment(InventoryNo, Model, EquipmentType, CommissionDate, Status, MaintenanceSchedule) VALUES
+(N'INV-001', N'Станок токарный 16К20', N'Токарный станок', '2020-05-10', N'В работе', N'Каждые 6 месяцев'),
+(N'INV-002', N'Пресс гидравлический',  N'Пресс',           '2019-09-01', N'В работе', N'Каждые 12 месяцев'),
+(N'INV-003', N'Стенд испытательный',   N'Стенд',           '2021-03-15', N'В работе', N'Каждые 3 месяца');
+
+INSERT INTO dbo.StockBalance(WarehouseId, MaterialId, Quantity) VALUES
+(1, 1, 300), (1, 2, 50), (1, 3, 100),
+(3, 1, 10);
+
+INSERT INTO dbo.PurchaseOrder(OrderNumber, SupplierId, OrderDate, ExpectedDate, Status) VALUES
+(N'PO-2025-0001', 1, CAST(SYSDATETIME() AS DATE), DATEADD(DAY, 7, CAST(SYSDATETIME() AS DATE)), N'Создан');
+
+INSERT INTO dbo.PurchaseOrderLine(PurchaseOrderId, MaterialId, Quantity, Price) VALUES
+(1, 1, 200, 120.00);
+
+INSERT INTO dbo.ProductionOrder(OrderNumber, CustomerName, ProductId, Quantity, Priority, Deadline, Status) VALUES
+(N'PR-2025-0001', N'ООО «Заказчик-1»', 1, 20, 2, DATEADD(DAY, 30, CAST(SYSDATETIME() AS DATE)), N'Запланирован'),
+(N'PR-2025-0002', N'ООО «Заказчик-2»', 2, 10, 3, DATEADD(DAY, 45, CAST(SYSDATETIME() AS DATE)), N'В работе');
+
+INSERT INTO dbo.ProductionStage(ProductionOrderId, OperationId, Status) VALUES
+(1, 1, N'Ожидает'),
+(1, 2, N'Ожидает'),
+(1, 3, N'Ожидает'),
+(1, 4, N'Ожидает');
+
+INSERT INTO dbo.ProductionStage(ProductionOrderId, OperationId, Status) VALUES
+(2, 1, N'Выполняется'),
+(2, 2, N'Ожидает');
+
+INSERT INTO dbo.StageAssignment(StageId, EmployeeId, EquipmentId) VALUES
+(1, 1, 1),
+(2, 2, 2),
+(5, 1, 1);
+
+INSERT INTO dbo.WorkLog(StageId, EmployeeId, WorkDate, Hours) VALUES
+(1, 1, CAST(SYSDATETIME() AS DATE), 4.0),
+(5, 1, CAST(SYSDATETIME() AS DATE), 2.5);
+
+INSERT INTO dbo.EquipmentUsageLog(StageId, EquipmentId, UsageDate, Hours) VALUES
+(1, 1, CAST(SYSDATETIME() AS DATE), 3.5),
+(5, 1, CAST(SYSDATETIME() AS DATE), 2.0);
+
+INSERT INTO dbo.QualityDefect(StageId, Description, QuantityDefect, IsRework) VALUES
+(1, N'Скол на кромке листа', 1, 1);
+GO
